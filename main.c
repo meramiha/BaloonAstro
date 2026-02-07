@@ -5,8 +5,11 @@
 #include "raylib.h"
 #include "raymath.h"
 
-#define WINDOW_WIDTH 800
-#define WINDOW_HEIGHT 600
+#include "baloon_img.c"
+#include "asteroid_img.c"
+
+#define WINDOW_WIDTH 1512
+#define WINDOW_HEIGHT 982
 #define SCALE 3
 
 
@@ -116,11 +119,11 @@ float height_score = 0;
 Vector2 baloon_pos;
 void init_level1() {
     score = 0;
-    baloon_pos = (Vector2) {WINDOW_WIDTH/2, WINDOW_HEIGHT/2};
+    baloon_pos = (Vector2) {WINDOW_WIDTH/2, WINDOW_HEIGHT*3/4};
     asteroids.size = 0;
 new_asteroid:
     srand(time(NULL));
-    while(asteroids.size < 10) {
+    while(asteroids.size < 20) {
         Vector2 new_pos = (Vector2) { rand() % WINDOW_WIDTH, rand() % WINDOW_HEIGHT };
         foreach(i, asteroids) {
             Vector2 prev = asteroids.elements[i];
@@ -133,9 +136,15 @@ new_asteroid:
         append(asteroids, new_pos); 
         
     }
+
+    foreach(i, asteroids) {
+        asteroids.elements[i].y -= WINDOW_HEIGHT*3/4;
+    }
     stage = level1;
 }
 
+Sound hit_sound;
+Sound click_sound;
 
 void level1() {
     if (IsKeyPressed(KEY_ESCAPE)) {
@@ -144,33 +153,37 @@ void level1() {
     }
 
     float dtime = GetFrameTime();
-    int baloon_speed = 200;
+    int baloon_speed = 300;
     Vector2 delta = {0};
-    if (IsKeyDown(KEY_A)) {
+    if (IsKeyDown(KEY_A) || IsKeyDown(KEY_LEFT)) {
         delta.x = -1;
     }
-    if (IsKeyDown(KEY_D)) {
+    if (IsKeyDown(KEY_D) || IsKeyDown(KEY_RIGHT)) {
         delta.x = +1;
     }
-    if (IsKeyDown(KEY_S)) {
+    if (IsKeyDown(KEY_S) || IsKeyDown(KEY_DOWN)) {
         delta.y = +1;
     }
-    if (IsKeyDown(KEY_W)) {
+    if (IsKeyDown(KEY_W) || IsKeyDown(KEY_UP)) {
         delta.y = -1;
     }
     delta = Vector2Normalize(delta);
 
     delta = Vector2Scale(delta, dtime * baloon_speed);
 
-    baloon_pos = Vector2Add(baloon_pos, delta);
+    Vector2 new_baloon_pos = Vector2Add(baloon_pos, delta);
     
+    float r = asteroid_texture.width / 2 * SCALE;
+    if (CheckCollisionPointRec(new_baloon_pos, (Rectangle) {r, r, WINDOW_WIDTH-2*r, WINDOW_HEIGHT-4*r})) {
+        baloon_pos = new_baloon_pos;
+    }
 
 
     score += dtime * 10;
     if (score > height_score) {
         height_score = score;
     }
-    float asteroid_speed = 100;
+    float asteroid_speed = 400;
 
     foreach(i, asteroids) {
         Vector2 *a_pos = &asteroids.elements[i];
@@ -197,7 +210,6 @@ void level1() {
 
     //Vector2 mouse_pos = GetMousePosition();
 
-    float r = asteroid_texture.width / 2 * SCALE;
     // Vector2 baloon_pos = Vector2AddValue(mouse_pos, r);
 
 
@@ -205,8 +217,9 @@ void level1() {
 
     foreach(i, asteroids) {
         Vector2 asteroid_pos = Vector2AddValue(asteroids.elements[i], r);
-        DrawCircleLinesV(asteroid_pos, r, GREEN);
+        // DrawCircleLinesV(asteroid_pos, r, GREEN);
         if(CheckCollisionCircles(baloon_pos, r, asteroid_pos, r)) {
+            PlaySound(hit_sound);
             colliding = true;
             break;
         }
@@ -220,7 +233,7 @@ void level1() {
 
     DrawTextureEx(baloon_texture, Vector2AddValue(baloon_pos, -r), 0, SCALE, base_color);
 
-    DrawCircleLinesV(baloon_pos, r, GREEN);
+    // DrawCircleLinesV(baloon_pos, r, GREEN);
     DrawText(TextFormat("score: %d", (int)score), 650, 10, 20, WHITE);
     DrawFPS(10, 10);
     EndDrawing(); 
@@ -235,9 +248,11 @@ void menu() {
 
     DRAW_BUTTON(WINDOW_WIDTH/3, WINDOW_HEIGHT/3 - 50, WINDOW_WIDTH/3, 100, "play", 20) {
         stage = level1;
+        PlaySound(click_sound);
     }
 
     DRAW_BUTTON(WINDOW_WIDTH/3, WINDOW_HEIGHT*2/3 - 50, WINDOW_WIDTH/3, 100, "exit", 20) {
+        PlaySound(click_sound);
         EndDrawing();
         CloseWindow();
         exit(0);
@@ -274,29 +289,54 @@ void lost() {
 
     DRAW_BUTTON(WINDOW_WIDTH/5, WINDOW_HEIGHT*2/3 - 50, WINDOW_WIDTH/5, 100, "play again", 20) {
         stage = init_level1;
+        PlaySound(click_sound);
     }
 
     DRAW_BUTTON(WINDOW_WIDTH*3/5, WINDOW_HEIGHT*2/3 - 50, WINDOW_WIDTH/5, 100, "menu", 20) {
         stage = menu;
+        PlaySound(click_sound);
     }
 
     EndDrawing();
 }
 
 int main(void) {
+    // SetConfigFlags(FLAG_FULLSCREEN_MODE);
     InitWindow(WINDOW_WIDTH, WINDOW_HEIGHT, "main");
     SetExitKey(KEY_NULL);
+    SetTargetFPS(240);
 
-    baloon_texture = LoadTexture("assets/baloon.png");
-    asteroid_texture = LoadTexture("assets/asteroid.png");
+    Image img = {0};
+    
+    img.format = BALOON_IMG_FORMAT;
+    img.width = BALOON_IMG_WIDTH;
+    img.height = BALOON_IMG_HEIGHT;
+    img.data = BALOON_IMG_DATA;
+    img.mipmaps = 1;
+    baloon_texture = LoadTextureFromImage(img);
 
-  
+
+    img.format = ASTEROID_IMG_FORMAT;
+    img.width = ASTEROID_IMG_WIDTH;
+    img.height = ASTEROID_IMG_HEIGHT;
+    img.data = ASTEROID_IMG_DATA;
+    asteroid_texture = LoadTextureFromImage(img);
+
+    InitAudioDevice();
+    Sound bg_music = LoadSound("assets/bg_music.wav");
+    hit_sound = LoadSound("assets/hit_sound.wav");
+    click_sound = LoadSound("assets/click_sound.wav");
+
+
     populate_positions(stars, STARS_COUNT);
 
     init_level1();
     stage = menu;
 
     while (!WindowShouldClose()) {
+        if (!IsSoundPlaying(bg_music)) {
+            PlaySound(bg_music);
+        }
         stage();
     }
     CloseWindow();
