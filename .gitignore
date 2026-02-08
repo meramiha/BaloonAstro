@@ -1,3 +1,6 @@
 .DS_Store
 *.dSYM
 raylib
+main
+export_assets
+assets/*.c
