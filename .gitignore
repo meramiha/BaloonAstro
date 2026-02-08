@@ -4,3 +4,7 @@ raylib
 main
 export_assets
 assets/*.c
+
+
+# js output
+index.*
