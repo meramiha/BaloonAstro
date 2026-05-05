@@ -5,6 +5,11 @@ main
 export_assets
 assets/*.c
 
+# MacOS save file
+storage.data
 
 # js output
-index.*
+game.js
+game.wasm
+game.html
+game.data

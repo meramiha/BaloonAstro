@@ -5,14 +5,28 @@
 #include "raylib.h"
 #include "raymath.h"
 
+
+#include "store_value.h"
+
 #include "compiled_assets/img_baloon.c"
 #include "compiled_assets/img_asteroids.c"
 #include "compiled_assets/img_window.c"
+#include "compiled_assets/img_title.c"
+#include "compiled_assets/img_planets.c"
+#include "compiled_assets/img_target.c"
+
+
+// #ifdef __APPLE__
+// #include <mach-o/dyld.h>
+// #endif
 
 
 Texture2D baloon_texture;
 Texture2D asteroids_texture;
 Texture2D window_texture;
+Texture2D title_texture;
+Texture2D planets_texture;
+Texture2D target_texture;
 
 
 Sound coin_sound;
@@ -46,14 +60,54 @@ void load_assets() {
     window_texture = LoadTextureFromImage(img);
 
 
+    img.format = IMG_TITLE_FORMAT;
+    img.width = IMG_TITLE_WIDTH;
+    img.height = IMG_TITLE_HEIGHT;
+    img.data = IMG_TITLE_DATA;
+    title_texture = LoadTextureFromImage(img);
+
+    img.format = IMG_PLANETS_FORMAT;
+    img.width = IMG_PLANETS_WIDTH;
+    img.height = IMG_PLANETS_HEIGHT;
+    img.data = IMG_PLANETS_DATA;
+    planets_texture = LoadTextureFromImage(img);
+
+    img.format = IMG_TARGET_FORMAT;
+    img.width = IMG_TARGET_WIDTH;
+    img.height = IMG_TARGET_HEIGHT;
+    img.data = IMG_TARGET_DATA;
+    target_texture = LoadTextureFromImage(img);
+
 
     InitAudioDevice();
 
-        
-    bg_music = LoadMusicStream("assets/music_bg.mp3");
-    hit_sound = LoadSound("assets/sound_hit.wav");
-    click_sound = LoadSound("assets/sound_click.wav");
-    coin_sound = LoadSound("assets/sound_coin.wav");  
+
+#if defined(__APPLE__) && defined(NDEBUG)
+    char exe_path[256];
+    uint32_t size = sizeof(exe_path);
+
+    if (_NSGetExecutablePath(exe_path, &size) != 0) {
+        printf("Executable path buffer too small\n");
+        exit(1);
+    }
+
+    const char * unresolved_assets_path = TextFormat("%s/../../Resources/assets", exe_path);
+    char assets_path[256];
+
+    if (realpath(unresolved_assets_path, assets_path) == NULL) {
+        printf("realpath errored for %s", unresolved_assets_path);
+        return;
+    }
+    printf(stderr, "assets_path = %s\n", assets_path);
+
+#else
+    const char * assets_path = "assets";
+#endif
+    
+    bg_music = LoadMusicStream(TextFormat("%s/music_bg.mp3", assets_path));
+    hit_sound = LoadSound(TextFormat("%s/sound_hit.wav", assets_path));
+    click_sound = LoadSound(TextFormat("%s/sound_click.wav", assets_path));
+    coin_sound = LoadSound(TextFormat("%s/sound_coin.wav", assets_path));
 }
 
 #define SOUND_MAX_LEVEL 10
@@ -71,7 +125,7 @@ struct {
     int sound_volume; // 0 to 10
 
 
-} game_preferences = {.screen = {1280, 720}, .scale=3, .target_fps=60, .music_volume=SOUND_MAX_LEVEL, .sound_volume=SOUND_MAX_LEVEL};
+} game_preferences = {.screen = {1280, 720}, .scale=3, .target_fps=120, .show_fps=false, .music_volume=SOUND_MAX_LEVEL, .sound_volume=SOUND_MAX_LEVEL};
 
 
 
@@ -150,6 +204,7 @@ void draw_stars(Vector2* stars, int count) {
     }
 }
 
+
 #define STARS_COUNT 69
 Vector2 stars[STARS_COUNT];    
 
@@ -196,6 +251,8 @@ struct {
 
 void (*screen)(void);
 void menu(void);
+void pause(void);
+void pre_lost(void);
 void lost(void);
 void settings(void);
 
@@ -209,20 +266,28 @@ typedef enum {
     STAGE_1,
     STAGE_2,
     STAGE_3,
+    STAGE_4,
+    STAGE_5,
+    STAGE_6,
+    STAGE_7,
     STAGE_COUNT
 } Stage;
 
 const float stage_end_times[STAGE_COUNT] = {
-    [STAGE_0] = 10,
-    [STAGE_1] = 20,
-    [STAGE_2] = 30,
-    [STAGE_3] = 40,
+    [STAGE_0] = 8,
+    [STAGE_1] = 40,
+    [STAGE_2] = 50, // HARD DROP
+    [STAGE_3] = 65,
+    [STAGE_4] = 82,
+    [STAGE_5] = 90, // HARD DROP
+    [STAGE_6] = 106, 
+    [STAGE_7] = 122,// HARDEST DROP
 };
 
 
 struct {
     float score;
-    float high_score;
+    uint32_t high_score;
 
     float playback_speed; // defaults to 1
 
@@ -231,21 +296,39 @@ struct {
     float igtime;
     
     Stage stage;
+    int current_planet;
+    Vector2 planet_pos;
+} game = { .playback_speed=1 , .current_planet=-1};
 
-} game = { .playback_speed=1 };
 
+#define STAR_SPEED 16
+
+void update_stars(Vector2* stars, int count, float dtime) {
+
+    for (int i = 0; i < count; ++i) {
+        stars[i].y += dtime  * game.playback_speed * STAR_SPEED;
+        if (stars[i].y > game_preferences.screen.height) {
+            stars[i] = (Vector2) { rand() % game_preferences.screen.width, 0 };
+        }
+    }
+}
 
 #define RAND_FAC 0.2
 void init_level1() {
-    printf("Initializing level1\n");
+    printf("Initializing level1...\n");
     BeginDrawing();
     
     game.score = 0;
+    game.high_score = readHighScore();
+
     game.stage = STAGE_0;
     game.playback_speed = 1;
+
     game.baloon_pos = (Vector2) {game_preferences.screen.width/2, game_preferences.screen.height*3/4};
     asteroids.size = 0;
     game.igtime = 0;
+    game.current_planet = 0;
+    game.planet_pos = (Vector2) {rand() % game_preferences.screen.width, -30 * game_preferences.scale};
 
     score_popups.size = 0;
 
@@ -263,18 +346,20 @@ void init_level1() {
         }
         */
 
-        Vector2 velocity = (Vector2) {0, 1 + ((float) rand() / RAND_MAX) * RAND_FAC }; 
+        Vector2 velocity = (Vector2) {0, 1 + ((float) rand() / (float) RAND_MAX) * RAND_FAC }; 
         append(asteroids, ((Asteroid) { .pos=new_pos, .type=NORMAL, .velocity=velocity, .size=1 })); 
         
     }
 
     foreach(i, asteroids) {
-        asteroids.elements[i].pos.y -= game_preferences.screen.height*3/4;
+        asteroids.elements[i].pos.y -= game_preferences.screen.height*1.5;
     }
     screen = level1;
 
     StopMusicStream(bg_music);
+    SetMusicPitch(bg_music, game.playback_speed);
     PlayMusicStream(bg_music);
+    
     EndDrawing();
 }
 
@@ -292,11 +377,79 @@ const char *messages[MESSAGE_COUNT] = (const char*[]){
     [NEXT_STAGE] = "next stage",
 };
 
+void draw_planet(int x, int y, int x_size, int y_size, int x_texture_pos, int y_texture_pos) {
+    DrawTexturePro(
+        planets_texture, 
+        (Rectangle){x_texture_pos, y_texture_pos, x_size, y_size}, 
+        (Rectangle){x, y, x_size*game_preferences.scale, y_size*game_preferences.scale},
+        Vector2Zero(),
+        0,
+        (Color){140,140,140,255}
+    );
+}
+
+
+void draw_planets() { 
+    static struct {
+        int x_size;
+        int y_size;
+        int x_texture_pos;
+        int y_texture_pos;
+        const char * name[];
+    } planets[] = {
+        { // moon
+            .x_size = 32,
+            .y_size = 32,
+            .x_texture_pos = 0,
+            .y_texture_pos = 0,
+        },
+        { // mars
+            .x_size = 48,
+            .y_size = 48,
+            .x_texture_pos = 0,
+            .y_texture_pos = 32,
+        },
+        { // jupiter
+            .x_size = 80,
+            .y_size = 80,
+            .x_texture_pos = 48,
+            .y_texture_pos = 0,
+        },
+        { // saturn
+            .x_size = 96,
+            .y_size = 64,
+            .x_texture_pos = 128,
+            .y_texture_pos = 0,
+        },
+        { // uranus
+            .x_size = 64,
+            .y_size = 64,
+            .x_texture_pos = 64,
+            .y_texture_pos = 80,
+        },
+        { // neptune
+            .x_size = 64,
+            .y_size = 64,
+            .x_texture_pos = 0,
+            .y_texture_pos = 80,
+        },
+    };
+
+    int x = game.planet_pos.x;
+    int y = game.planet_pos.y;
+
+
+    if (game.current_planet >= 0 && game.current_planet < sizeof(planets) / sizeof(planets[0])) {
+
+        draw_planet(x, y, planets[game.current_planet].x_size, planets[game.current_planet].y_size,
+            planets[game.current_planet].x_texture_pos, planets[game.current_planet].y_texture_pos);
+    }
+}
 
 void level1() {
     BeginDrawing();
     if (IsKeyPressed(KEY_ESCAPE)) {
-        screen = menu;
+        screen = pause;
         return;
     }
 
@@ -307,7 +460,7 @@ void level1() {
         if (game.stage + 1 < STAGE_COUNT) {
             game.stage += 1;
             append(score_popups, ((ScorePopup) {
-                .pos={game_preferences.screen.width/2,game_preferences.screen.height/2},
+                .pos={game_preferences.screen.width/2, game_preferences.screen.height/2},
                 .score=0,
                 .ttl=2, 
                 .color=WHITE,
@@ -360,7 +513,7 @@ void level1() {
 
 
     game.score += dtime * 10;
-    if (game.score > game.high_score) {
+    if ((uint32_t)game.score > game.high_score) {
         game.high_score = game.score;
     }
     float asteroid_speed = 300;
@@ -377,9 +530,9 @@ void level1() {
 
         if (a_pos.y >= game_preferences.screen.height+r || (delta.x > 0 && new_pos.x >= game_preferences.screen.width + r) || (delta.x < 0 && new_pos.x < -r )) {
             new_pos = (Vector2) { rand() % game_preferences.screen.width, -r };
-            double rand_k = (double)rand() / RAND_MAX;
+            double rand_k = (double)rand() / (double)RAND_MAX;
             float probabilities[TYPES_COUNT-1] = (float[]) {
-                [GOLDEN] = 0.2,
+                [GOLDEN] = 0.0,
                 [SPEED_UP] = 0.00,
                 [HORIZONTAL] = 0.0,
                 [WINDOW_POPUP] = 0.0,
@@ -389,21 +542,46 @@ void level1() {
                 case STAGE_0: break;
                 case STAGE_1: {
                     probabilities[GOLDEN] = 0.2;
-                    probabilities[SPEED_UP] = 0.07;
+                    probabilities[SPEED_UP] = 0.0;
                     probabilities[HORIZONTAL] = 0.00;
                     probabilities[WINDOW_POPUP] = 0.00;
                 } break;
-                case STAGE_2: {
-                    probabilities[GOLDEN] = 0.2;
-                    probabilities[SPEED_UP] = 0.07;
+                case STAGE_2: {// HARD
+                    probabilities[GOLDEN] = 0.1;
+                    probabilities[SPEED_UP] = 0.00;
                     probabilities[HORIZONTAL] = 0.07;
                     probabilities[WINDOW_POPUP] = 0.00;
                 } break;
-                case STAGE_3: {
+                case STAGE_3: { 
+                    probabilities[GOLDEN] = 0.2;
+                    probabilities[SPEED_UP] = 0.1;
+                    probabilities[HORIZONTAL] = 0.00;
+                    probabilities[WINDOW_POPUP] = 0.00;
+                } break;
+                case STAGE_4: { 
+                    probabilities[GOLDEN] = 0.2;
+                    probabilities[SPEED_UP] = 0.1;
+                    probabilities[HORIZONTAL] = 0.1;
+                    probabilities[WINDOW_POPUP] = 0.00;
+                } break;
+                case STAGE_5: { // HARD
                     probabilities[GOLDEN] = 0.2;
                     probabilities[SPEED_UP] = 0.07;
                     probabilities[HORIZONTAL] = 0.07;
                     probabilities[WINDOW_POPUP] = 0.07;
+                } break;
+                case STAGE_6: {
+                    probabilities[GOLDEN] = 0.2;
+                    probabilities[SPEED_UP] = 0.07;
+                    probabilities[HORIZONTAL] = 0.07;
+                    probabilities[WINDOW_POPUP] = 0.07;
+                } break;
+                case STAGE_7: { // HARDEST
+                    probabilities[GOLDEN] = 0.0;
+                    probabilities[SPEED_UP] = 0.07;
+                    probabilities[HORIZONTAL] = 0.5;
+                    probabilities[WINDOW_POPUP] = 0.00;
+
                 } break;
                 case STAGE_COUNT: PANIC("unreachale");
             }
@@ -418,7 +596,7 @@ void level1() {
                 }
                 rand_k -= probabilities[j];
             }
-            Vector2 new_velocity = (Vector2) { 0, 1 + ((float) rand() / RAND_MAX) * RAND_FAC };
+            Vector2 new_velocity = (Vector2) { 0, 1 + ((float) rand() / (float) RAND_MAX) * RAND_FAC };
             float new_size = 1;
             if (asteroids.elements[i].type == HORIZONTAL) {
                 if (rand() % 2 == 0) {
@@ -443,16 +621,27 @@ void level1() {
 
     ClearBackground(palette[0]);
     draw_stars(stars, STARS_COUNT);
+    draw_planets();
+    game.planet_pos.y += dtime  * game.playback_speed * STAR_SPEED;
+
+    if (game.planet_pos.y > game_preferences.screen.height) {
+            game.current_planet += 1;
+            game.planet_pos = (Vector2) {rand() % game_preferences.screen.width, -80 * game_preferences.scale};
+    }
+    update_stars(stars, STARS_COUNT, dtime);
     //DrawLineEx((Vector2){0, game_preferences.screen.height-15}, (Vector2){game_preferences.screen.width, game_preferences.screen.height-15}, 30, GREEN);
 
     foreach(i, asteroids) {
         if(asteroids.elements[i].type == HORIZONTAL) {
             if (!CheckCollisionCircleRec(asteroids.elements[i].pos, game_preferences.scale * asteroids.elements[i].size, (Rectangle) {0, 0, game_preferences.screen.width, game_preferences.screen.height})) {
+                int x;
                 if (asteroids.elements[i].pos.x < 0) {
-                    DrawCircle(10, asteroids.elements[i].pos.y, 30, PINK);
+                    x = 10;
                 } else {
-                    DrawCircle(game_preferences.screen.width - 10, asteroids.elements[i].pos.y, 30, PINK);
+
+                    x = game_preferences.screen.width - (3*16+10);
                 }
+                DrawTextureEx(target_texture, (Vector2){x, asteroids.elements[i].pos.y},0, game_preferences.scale, WHITE);
                 
              }
       
@@ -547,7 +736,7 @@ void level1() {
 
     if (colliding) {
 die:
-        screen = lost;
+        screen = pre_lost;
         return;
     }
     Color base_color = colliding ? BLUE : WHITE;
@@ -555,7 +744,7 @@ die:
     DrawTextureEx(baloon_texture, Vector2AddValue(game.baloon_pos, -baloon_r), 0, game_preferences.scale, base_color);
 
     // DrawCircleLinesV(baloon_pos, r, GREEN);
-    DrawText(TextFormat("score: %d", (int)game.score), 650, 10, 20, WHITE);
+    DrawText(TextFormat("score: %d", (int)game.score), game_preferences.screen.width - 160, 10, 20, WHITE);
     if (game_preferences.show_fps) {
         DrawFPS(10, 10);
     }
@@ -662,10 +851,14 @@ void message_window() {
     DrawTextureRec(window_canvas.texture, (Rectangle){ 0.0f, 0.0f, (float)window_canvas.texture.width, (float)-window_canvas.texture.height }, Vector2Zero(), WHITE);
     DrawText("Message title", window_pos.x + 20, window_pos.y + 5, 16, BLACK);
 
-    const char * text = TextFormat("aboba\nsome more text\nbboba");
+    const char * text = TextFormat("Something went wrong...");
     DrawText(text, window_pos.x + 20, window_pos.y + 30, 12, BLACK);
 
-    DrawRectangleLines(window_pos.x + window_texture.width - 64 - 12, window_pos.y + window_texture.height - 32, 65, 25, GREEN);
+    
+    if(IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && 
+        CheckCollisionPointRec(GetMousePosition(), (Rectangle){window_pos.x + 237, window_pos.y + 3, 16, 16})) {
+        screen = level1;
+    }
     DRAW_BUTTON(window_pos.x + window_texture.width - 64 - 12, window_pos.y + window_texture.height - 32, 65, 25, "ok", 10) {
         screen = level1;
     }
@@ -677,20 +870,21 @@ void menu() {
 
     ClearBackground(palette[0]);
     draw_stars(stars, STARS_COUNT);
+    DrawTextureEx(title_texture, (Vector2){64, 100},0, 2*game_preferences.scale, WHITE);
 
-    DRAW_BUTTON(game_preferences.screen.width/3, game_preferences.screen.height/4 - 50, game_preferences.screen.width/3, 100, "play", 20) {
-        screen = level1;
+    DRAW_BUTTON(game_preferences.screen.width/3, game_preferences.screen.height*3/6 - 50, game_preferences.screen.width/3, 100, "play", 20) {
+        screen = init_level1;
         // screen = message_window;
         PlaySound(click_sound);
     }
 
-    DRAW_BUTTON(game_preferences.screen.width/3, game_preferences.screen.height*2/4 - 50, game_preferences.screen.width/3, 100, "settings", 20) {
+    DRAW_BUTTON(game_preferences.screen.width/3, game_preferences.screen.height*4/6 - 50, game_preferences.screen.width/3, 100, "settings", 20) {
         back = menu;
         screen = settings;
         PlaySound(click_sound);
     }
 #ifndef PLATFORM_WEB
-    DRAW_BUTTON(game_preferences.screen.width/3, game_preferences.screen.height*3/4 - 50, game_preferences.screen.width/3, 100, "exit", 20) {
+    DRAW_BUTTON(game_preferences.screen.width/3, game_preferences.screen.height*5/6 - 50, game_preferences.screen.width/3, 100, "exit", 20) {
         PlaySound(click_sound);
         EndDrawing();
         CloseWindow();
@@ -704,10 +898,43 @@ void menu() {
     EndDrawing();
 }
 
+void pause() {
+    BeginDrawing();
+
+    ClearBackground(palette[0]);
+    draw_stars(stars, STARS_COUNT);
+
+    DRAW_BUTTON(game_preferences.screen.width/3, game_preferences.screen.height*2/6 - 50, game_preferences.screen.width/3, 100, "play", 20) {
+        screen = level1;
+        PlaySound(click_sound);
+    }
+
+    DRAW_BUTTON(game_preferences.screen.width/3, game_preferences.screen.height*3/6 - 50, game_preferences.screen.width/3, 100, "settings", 20) {
+        back = pause;
+        screen = settings;
+        PlaySound(click_sound);
+    }
+
+    DRAW_BUTTON(game_preferences.screen.width/3, game_preferences.screen.height*5/6 - 50, game_preferences.screen.width/3, 100, "menu", 20) {
+        screen = menu;
+        PlaySound(click_sound);
+    }
+
+
+    if (game_preferences.show_fps) {
+        DrawFPS(10, 10);
+    }
+    EndDrawing();
+}
 
 void DrawTextCentered(const char *text, int x, int y, int fontSize, Color color) {
     int textSize = MeasureText(text, fontSize);
-    DrawText(text, x   - textSize/2, y  - fontSize / 2, fontSize, color);
+    DrawText(text, x - textSize/2, y  - fontSize / 2, fontSize, color);
+}
+
+void pre_lost() {
+    writeHighScore(game.high_score);
+    screen = lost;
 }
 
 void lost() {
@@ -716,6 +943,11 @@ void lost() {
         screen = menu;
         return;
     }
+    if (IsKeyPressed(KEY_ENTER)) {
+        screen = init_level1;
+        return;
+    }
+
 
     BeginDrawing();
 
@@ -723,8 +955,8 @@ void lost() {
     draw_stars(stars, STARS_COUNT);
 
 
-    const char * text = TextFormat("your score: %d\nhigh score: %d\n", (int) game.score, (int) game.high_score);
-    if (game.score == game.high_score) {
+    const char * text = TextFormat("your score: %lu\nhigh score: %lu\n", (uint32_t) game.score, (uint32_t) game.high_score);
+    if ((uint32_t)game.score >= game.high_score) {
         DrawTextCentered("new high score",  game_preferences.screen.width / 2, game_preferences.screen.height/3, 20, RED);
     }
 
@@ -750,8 +982,8 @@ void lost() {
 
 int main(void) {
     // SetConfigFlags(FLAG_FULLSCREEN_MODE);
-    InitWindow(game_preferences.screen.width, game_preferences.screen.height, "main");
-
+    InitWindow(game_preferences.screen.width, game_preferences.screen.height, "BaloonAstro");
+    
     window_canvas = LoadRenderTexture(game_preferences.screen.width, game_preferences.screen.height);
     SetExitKey(KEY_NULL);
     SetTargetFPS(game_preferences.target_fps);
@@ -764,11 +996,15 @@ int main(void) {
 
     init_level1();
     screen = menu;
+    
     PlayMusicStream(bg_music);
     while (!WindowShouldClose()) {
         screen();
         UpdateMusicStream(bg_music);
     }
+
+    
     CloseWindow();
+
     return 0;
 }
